@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-05 — Pinterest Image Search & DaFont Import
+
+- Add **Pinterest** to the media picker. *Pilih Media → ⌕ Cari gambar di Pinterest* searches pins through Pinterest's public search resource and inserts a chosen pin as an image layer, including *Muat lagi* paging. Downloads are mirrored through `wsrv.nl` so `i.pinimg.com` hotlink limits do not break the import.
+- Add **DaFont** to the Font Library toolbar. *⌕ DAFONT* searches dafont.com, shows each result's preview image, author and license, then imports the package into the local font list and applies the first variant to the selected text layer. ZIP packages are extracted in-page with `DecompressionStream('deflate-raw')`; when neither the archive nor the proxy can be read, the row falls back to a manual download link.
+- Both panels read through a CORS proxy chain. A custom proxy template containing `{url}` can be saved per device from the ⚙ button, so search keeps working when the public proxies are rate-limited.
+- Refresh the PWA shell cache (`open-motion-pwa-20261205-pinterest-dafont`).
+
 ## 2026-12-05 — Timeline Top Ruler, Stacked Keyframes, LINK / QR Importer & Transform X/Y Focus Fix
 
 - **Timeline Top Ruler & Touch Gestures:** Move the scale ruler to the top of the timeline (`position:sticky`, `42px` height, `17px` timecode readout below ticks, `0 px` vertical scroll drift), fix single-touch ruler tap seek vs. threshold-gated horizontal drag with single release snap, preserve 2-finger pinch zoom, marker toggle, centered/moving playhead readout tracking, and sync ruler offset on resize.
