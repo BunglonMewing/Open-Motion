@@ -4,7 +4,7 @@
 
 - **Pinterest** in *Pilih Media → ⌕ Cari gambar di Pinterest* now opens a browser-style window: address bar, back/reload, public search results and a pin view whose *Download* button inserts the image as a layer. Images are mirrored through `wsrv.nl` so `i.pinimg.com` hotlink limits do not break the import.
 - **DaFont** in the Font Library toolbar opens dafont.com inside the same browser shell. The proxied page renders with its scripts stripped and links intercepted, so its own *Download* button imports the package into Local Fonts and applies the first variant to the selected text layer. ZIPs are extracted in-page with `DecompressionStream('deflate-raw')`; a failed import leaves a manual download link in the status bar.
-- Both windows read through a CORS proxy chain. A custom proxy template containing `{url}` can be saved per device from the ⚙ button, so browsing keeps working when the public proxies are rate-limited.
+- DaFont pages read through the CORS proxy chain; Pinterest search uses the public reader view with the proxy chain as fallback. A custom proxy template containing `{url}` can be saved per device from the ⚙ button, so browsing keeps working when the public proxies are rate-limited.
 - Refresh the PWA shell cache (`open-motion-pwa-20261206-pinterest-dafont-browser`).
 
 ## 2026-12-05 — Timeline Top Ruler, Stacked Keyframes, LINK / QR Importer & Transform X/Y Focus Fix
