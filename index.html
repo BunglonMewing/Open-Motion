@@ -9471,7 +9471,7 @@ function omsOpenGoogleFontBrowser(layer){
   <div class="omsStudioBody">
     <div class="omsFontSearchBar">
       <div class="omsFontSearchRow"><input data-font-search type="search" placeholder="Cari Google atau font lokal…" autocomplete="off"><button class="omsFontRefresh" data-font-refresh title="Muat ulang katalog">↻</button></div>
-      <div class="omsFontActions"><div class="omsFontLocalInfo" data-local-info>Font lokal tersimpan di perangkat ini</div><button class="omsFontDafont" data-font-dafont type="button">⌕ DAFONT</button><button class="omsFontImport" data-font-import type="button">＋ IMPORT FONT</button><input data-font-file type="file" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2" multiple hidden></div>
+      <div class="omsFontActions"><div class="omsFontLocalInfo" data-local-info>Font lokal tersimpan di perangkat ini</div><button class="omsFontDafont" data-font-dafont type="button">⌕ BUKA DAFONT</button><button class="omsFontImport" data-font-import type="button">＋ IMPORT FONT</button><input data-font-file type="file" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2" multiple hidden></div>
       <div class="omsFontFilters">
         <button class="omsFontChip active" data-font-category="all">Semua</button>
         <button class="omsFontChip" data-font-category="sans serif">Sans Serif</button>
@@ -11663,7 +11663,25 @@ function omsPinterestParse(payload){
   const bookmark=typeof response?.bookmark==='string'?response.bookmark:(typeof response?.data?.bookmark==='string'?response.data.bookmark:'');
   return{pins,bookmark}
 }
+async function omsPinterestReaderSearch(query){
+  const target='https://r.jina.ai/https://www.pinterest.com/search/pins/?q='+encodeURIComponent(query);
+  let text='';
+  try{const res=await fetch(target,{cache:'no-store'});if(res.ok)text=await res.text()}catch(e){}
+  if(!text){const {body}=await omsScrapeRequest(target,{timeout:30000});text=String(body||'')}
+  const pins=[],seen=new Set();
+  for(const match of String(text).matchAll(/!\[[^\]]*\]\((https:\/\/i\.pinimg\.com\/[^)\s]+)\)/g)){
+    const thumb=match[1];
+    if(seen.has(thumb))continue;
+    seen.add(thumb);
+    pins.push({id:'',title:'',full:thumb.replace('/236x/','/736x/'),thumb})
+  }
+  if(!pins.length)throw new Error('Pinterest tidak mengembalikan gambar.');
+  return{pins,bookmark:''}
+}
 async function omsPinterestSearch(query,{bookmark=''}={}){
+  // The resource endpoint needs Pinterest's internal x-pinterest-pws-handler header,
+  // which public proxies cannot add; the reader view exposes the same public results.
+  if(!bookmark)try{return await omsPinterestReaderSearch(query)}catch(e){}
   const {body}=await omsScrapeRequest(omsPinterestSearchUrl(query,bookmark),{timeout:20000});
   let payload;
   try{payload=JSON.parse(body)}catch(e){throw new Error('Pinterest mengembalikan data yang tidak dapat dibaca')}
@@ -11764,8 +11782,26 @@ async function omsUnzip(buffer){
   }
   return out
 }
+async function omsScrapeBinary(url,{timeout=60000}={}){
+  if(omsScrapeCustomProxy())try{return(await omsScrapeRequest(url,{as:'buffer',timeout})).body}catch(e){}
+  // allorigins /get returns binary payloads as a base64 data URI, which survives
+  // hosts that block the /raw route. Zips are downloaded through this path.
+  try{
+    const res=await fetch('https://api.allorigins.win/get?url='+encodeURIComponent(url),{cache:'no-store'});
+    if(res.ok){
+      const payload=await res.json(),contents=String(payload?.contents||'');
+      const match=/^data:[^;,]*;base64,([\s\S]+)$/.exec(contents);
+      if(match){
+        const binary=atob(match[1].replace(/\s+/g,'')),bytes=new Uint8Array(binary.length);
+        for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+        if(bytes.length>32)return bytes.buffer
+      }
+    }
+  }catch(e){}
+  return(await omsScrapeRequest(url,{as:'buffer',timeout})).body
+}
 async function omsDafontFetchFontFiles(entry){
-  const {body}=await omsScrapeRequest(entry.download,{as:'buffer',timeout:45000});
+  const body=await omsScrapeBinary(entry.download,{timeout:60000});
   const bytes=new Uint8Array(body);
   const isZip=bytes.length>4&&bytes[0]===0x50&&bytes[1]===0x4b;
   const clean=String(entry.name||entry.slug||'font').replace(/[^\w.\- ]+/g,'_').trim()||'font';
@@ -11778,163 +11814,309 @@ async function omsDafontFetchFontFiles(entry){
   if(!files)throw new Error('Arsip ZIP tidak valid.');
   return files.filter(file=>OMS_SCRAPE_FONT_RX.test(file.name)).map(file=>new File([file.data],file.name.split('/').pop(),{type:omsFontFileType(file.name)}))
 }
-function omsScrapeShell({title,placeholder,initial}){
+/* Scraped sources open in an in-app browser. DaFont pages are proxied HTML with
+   scripts stripped so their Download links feed the font importer. Pinterest
+   refuses framing, so its window renders the public search and a pin view. */
+function omsBrowserShell({title,address,hint}){
   document.querySelectorAll('.omsScrapeStudio').forEach(node=>node.remove());
   const overlay=document.createElement('div');
   overlay.className='omsStudioOverlay omsScrapeStudio';
-  overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-label',title);
-  overlay.innerHTML=`<header class="omsStudioTop"><button data-close aria-label="Kembali">←</button><b>${title}</b><button data-proxy-toggle title="Atur sumber scrape" aria-label="Atur sumber scrape">⚙</button></header>
-  <div class="omsStudioBody">
-    <div class="omsFontSearchBar">
-      <form class="omsFontSearchRow" data-search-form><input data-q type="search" placeholder="${placeholder}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="${placeholder}"><button type="submit" data-go class="omsFontRefresh" aria-label="Cari">⌕</button></form>
-      <div class="omsScrapeProxyRow" data-proxy-row hidden><input data-proxy type="url" inputmode="url" placeholder="https://proxy.example/?url={url}" aria-label="URL proxy CORS"><button type="button" data-proxy-save>SIMPAN</button></div>
-      <div class="omsScrapeStatus" data-status>${initial}</div>
-    </div>
-    <div data-results></div>
-  </div>`;
-  document.body.appendChild(overlay);
-  const proxyRow=overlay.querySelector('[data-proxy-row]'),proxyInput=overlay.querySelector('[data-proxy]'),status=overlay.querySelector('[data-status]');
-  proxyInput.value=omsScrapeCustomProxy();
+  overlay.setAttribute('role','dialog');
+  overlay.setAttribute('aria-modal','true');
+  overlay.setAttribute('aria-label',title);
+  overlay.innerHTML=`<header class="omsStudioTop"><button data-close type="button" aria-label="Tutup">←</button><b>${title}</b><button data-proxy-toggle type="button" title="Atur proxy scrape" aria-label="Atur proxy scrape">⚙</button></header>
+  <div class="omsBrowserBar">
+    <button data-back type="button" aria-label="Kembali" disabled>‹</button>
+    <form data-address-form><input data-address type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${hint}" aria-label="Alamat atau pencarian"></form>
+    <button data-reload type="button" aria-label="Muat ulang">⟳</button>
+  </div>
+  <div class="omsScrapeProxyRow" data-proxy-row hidden><input data-proxy type="url" inputmode="url" placeholder="https://proxy.example/?url={url}" aria-label="URL proxy CORS"><button type="button" data-proxy-save>SIMPAN</button></div>
+  <div class="omsBrowserViewport" data-viewport></div>
+  <div class="omsBrowserStatus"><span data-status>Menyiapkan jendela…</span><span data-via></span></div>`;
+  const refs={
+    overlay,
+    address:overlay.querySelector('[data-address]'),
+    form:overlay.querySelector('[data-address-form]'),
+    back:overlay.querySelector('[data-back]'),
+    reload:overlay.querySelector('[data-reload]'),
+    status:overlay.querySelector('[data-status]'),
+    via:overlay.querySelector('[data-via]'),
+    viewport:overlay.querySelector('[data-viewport]'),
+    proxyRow:overlay.querySelector('[data-proxy-row]'),
+    proxyInput:overlay.querySelector('[data-proxy]')
+  };
+  refs.address.value=address||'';
+  refs.proxyInput.value=omsScrapeCustomProxy();
   overlay.querySelector('[data-close]').onclick=()=>overlay.remove();
-  overlay.querySelector('[data-proxy-toggle]').onclick=()=>{proxyRow.hidden=!proxyRow.hidden;if(!proxyRow.hidden)proxyInput.focus()};
+  overlay.querySelector('[data-proxy-toggle]').onclick=()=>{refs.proxyRow.hidden=!refs.proxyRow.hidden;if(!refs.proxyRow.hidden)refs.proxyInput.focus()};
   overlay.querySelector('[data-proxy-save]').onclick=()=>{
-    omsSaveScrapeCustomProxy(proxyInput.value.trim());
-    proxyRow.hidden=true;
-    status.textContent=proxyInput.value.trim()?'Proxy kustom disimpan untuk perangkat ini.':'Proxy kustom dihapus.'
+    omsSaveScrapeCustomProxy(refs.proxyInput.value.trim());
+    refs.proxyRow.hidden=true;
+    refs.status.textContent=refs.proxyInput.value.trim()?'Proxy kustom disimpan untuk perangkat ini.':'Proxy kustom dihapus.'
   };
   overlay.addEventListener('keydown',event=>{if(event.key==='Escape'){event.stopPropagation();overlay.remove()}});
-  return overlay
+  document.body.appendChild(overlay);
+  return refs
 }
-function omsOpenPinterestSearch({onPickFile}={}){
-  const overlay=omsScrapeShell({title:'Cari di Pinterest',placeholder:'Cari gambar di Pinterest…',initial:'Masukkan kata kunci, lalu tekan ⌕.'});
-  const form=overlay.querySelector('[data-search-form]'),queryInput=overlay.querySelector('[data-q]'),status=overlay.querySelector('[data-status]'),results=overlay.querySelector('[data-results]');
-  const grid=document.createElement('div');grid.className='omsPinGrid';
-  const more=document.createElement('button');more.type='button';more.className='omsScrapeMore';more.textContent='Muat lagi';more.hidden=true;
-  results.append(grid,more);
-  let query='',bookmark='',busy=false,loaded=0;
-  const setBusy=(value,label)=>{busy=value;more.disabled=value;if(label)status.textContent=label};
-
-  async function importPin(pin,tile){
-    if(busy)return;
-    setBusy(true,'Mengunduh gambar…');
-    tile.classList.add('loading');
-    try{
-      const {buffer,type}=await omsScrapeImageBlob(pin.full);
-      if(!onPickFile)throw new Error('Tidak ada tujuan impor');
-      onPickFile(new File([buffer],`pinterest-${pin.id||Date.now().toString(36)}.${omsImageExtension(type)}`,{type:type||'image/jpeg'}));
-      overlay.remove()
-    }catch(err){
-      tile.classList.remove('loading');
-      setBusy(false,err?.message||'Gambar gagal diunduh.')
-    }
-  }
-  function appendPins(pins){
-    for(const pin of pins){
-      const tile=document.createElement('button');
-      tile.type='button';tile.className='omsPinTile';tile.title=pin.title||'Sisipkan gambar';
-      const image=document.createElement('img');
-      image.loading='lazy';image.decoding='async';image.alt=pin.title||'Hasil Pinterest';
-      image.src=pin.thumb;
-      image.onerror=()=>{const mirror='https://wsrv.nl/?url='+encodeURIComponent(pin.thumb);if(image.src!==mirror)image.src=mirror};
-      const label=document.createElement('span');label.textContent='Sisipkan';
-      tile.append(image,label);
-      tile.onclick=()=>importPin(pin,tile);
-      grid.append(tile)
-    }
-  }
-  async function search(next=false){
-    if(busy)return;
-    const value=queryInput.value.trim();
-    if(!next){
-      if(!value)return;
-      query=value;bookmark='';loaded=0;grid.textContent='';more.hidden=true
-    }else if(!bookmark){status.textContent='Tidak ada hasil tambahan.';return}
-    setBusy(true,'Mencari di Pinterest…');
-    try{
-      const page=await omsPinterestSearch(query,{bookmark:next?bookmark:''});
-      appendPins(page.pins);
-      loaded+=page.pins.length;bookmark=page.bookmark||'';
-      more.hidden=!bookmark;
-      if(page.pins.length)setBusy(false,`${loaded} gambar • sumber ${omsScrapeState.working||'proxy'}`);
-      else if(!next){setBusy(false,'Tidak ada hasil.');grid.innerHTML='<div class="omsScrapeEmpty">Tidak ada gambar yang cocok.</div>'}
-      else setBusy(false,'Tidak ada hasil tambahan.')
-    }catch(err){setBusy(false,`${err?.message||'Pencarian gagal'} Atur proxy lewat ⚙ bila perlu.`)}
-  }
-  form.addEventListener('submit',event=>{event.preventDefault();search(false)});
-  more.onclick=()=>search(true);
-  setTimeout(()=>queryInput.focus(),80)
+function omsScrapeAttr(value){
+  return String(value??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+}
+function omsScrapeLatin1(buffer){
+  try{return new TextDecoder('iso-8859-1').decode(buffer)}catch(e){return new TextDecoder().decode(buffer)}
+}
+function omsDafontFrameDoc(html){
+  const clean=String(html||'').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi,'').replace(/<ins\b[^>]*>[\s\S]*?<\/ins>/gi,'');
+  if(!clean.trim())throw new Error('Halaman DaFont kosong.');
+  const head='<base href="https://www.dafont.com/"><meta name="referrer" content="no-referrer"><style>body{overflow-x:hidden}</style>';
+  return /<head[^>]*>/i.test(clean)?clean.replace(/<head([^>]*)>/i,(markup,attrs)=>`<head${attrs}>${head}`):`<!doctype html><html><head>${head}</head><body>${clean}</body></html>`
+}
+function omsDafontUrlAllowed(url){
+  try{return /(^|\.)dafont\.com$/i.test(new URL(url).hostname)}catch(e){return false}
+}
+function omsDafontDownloadSlug(href){
+  try{
+    const url=new URL(href);
+    if(!omsDafontUrlAllowed(href)||!/\/dl\/?$/i.test(url.pathname))return'';
+    return String(url.searchParams.get('f')||'').trim()
+  }catch(e){return''}
+}
+function omsDafontAddressUrl(value){
+  const text=String(value||'').trim();
+  if(!text)return'';
+  if(/^https?:\/\//i.test(text))return text;
+  if(/^(www\.)?dafont\.com(\/|$)/i.test(text))return'https://'+text;
+  return'https://www.dafont.com/search.php?q='+encodeURIComponent(text)
 }
 function omsOpenDafontSearch({onImported}={}){
-  const overlay=omsScrapeShell({title:'Cari di DaFont',placeholder:'Cari font di DaFont…',initial:'Masukkan nama atau gaya font, lalu tekan ⌕.'});
-  const form=overlay.querySelector('[data-search-form]'),queryInput=overlay.querySelector('[data-q]'),status=overlay.querySelector('[data-status]'),results=overlay.querySelector('[data-results]');
-  const list=document.createElement('div');list.className='omsDafontList';
-  results.append(list);
+  const refs=omsBrowserShell({title:'Jelajahi DaFont',address:'dafont.com',hint:'Cari font di DaFont…'});
+  const {overlay,address,back,reload,status,via,viewport,form}=refs;
+  const frame=document.createElement('iframe');
+  frame.title='DaFont';
+  frame.setAttribute('referrerpolicy','no-referrer');
+  viewport.append(frame);
+  const stack=[];
+  let current='';
   let busy=false;
+  let refresh=()=>load(current||'https://www.dafont.com/');
+  const say=text=>{status.textContent=text};
+  const follow=url=>{if(current)stack.push(current);load(url)};
 
-  async function importEntry(entry,button){
+  async function load(url){
+    if(busy)return;
+    if(!omsDafontUrlAllowed(url)){say('Jendela ini hanya memuat halaman dafont.com.');return}
+    busy=true;
+    address.value=url.replace(/^https?:\/\//,'');
+    say('Memuat halaman…');
+    via.textContent='';
+    try{
+      const {body,via:proxy}=await omsScrapeRequest(url,{as:'buffer',timeout:30000});
+      frame.srcdoc=omsDafontFrameDoc(omsScrapeLatin1(body));
+      current=url;
+      back.disabled=!stack.length;
+      say('Klik Download di halaman untuk mengimpor font otomatis.');
+      via.textContent=proxy?'via '+proxy:''
+    }catch(err){
+      say((err?.message||'Halaman gagal dimuat')+' Buka ⚙ untuk mengatur proxy.')
+    }finally{busy=false}
+  }
+
+  async function importFont(url,slug){
     if(busy)return;
     busy=true;
-    const label=button.textContent;
-    button.textContent='Mengunduh…';button.disabled=true;
-    status.textContent=`Mengunduh ${entry.name}…`;
+    say(`Mengunduh ${slug}…`);
     try{
+      const entry={name:slug,slug,download:url};
       const files=await omsDafontFetchFontFiles(entry);
       if(!files.length)throw new Error('Arsip tidak berisi file font.');
       const result=await omsImportLocalFontFiles(files);
-      if(!result.imported.length)throw new Error(result.failed[0]?.error||'Font tidak dapat dibaca browser.');
+      if(!result?.imported?.length)throw new Error(result?.failed?.[0]?.error||'Font tidak dapat dibaca browser.');
       toast(`${result.imported[0].family} ditambahkan dari DaFont`);
       onImported?.({metas:result.imported,entry});
       overlay.remove()
     }catch(err){
-      button.textContent=label;button.disabled=false;
-      status.textContent='';
-      const message=document.createElement('span');message.textContent=(err?.message||'Impor gagal')+' ';
-      const manual=document.createElement('a');manual.href=entry.download;manual.target='_blank';manual.rel='noopener noreferrer';manual.textContent='Buka unduhan manual';
-      status.append(message,manual)
+      say((err?.message||'Impor gagal')+' ');
+      const manual=document.createElement('a');
+      manual.href=url;manual.target='_blank';manual.rel='noopener noreferrer';manual.textContent='Unduh manual';
+      status.append(manual)
     }finally{busy=false}
   }
-  function appendEntries(entries){
-    list.textContent='';
-    if(!entries.length){list.innerHTML='<div class="omsScrapeEmpty">Tidak ada font yang cocok.</div>';return}
-    for(const entry of entries){
-      const row=document.createElement('div');row.className='omsDafontRow';
-      const preview=document.createElement('div');preview.className='omsDafontPreview';
-      if(entry.preview){
-        const image=document.createElement('img');
-        image.loading='lazy';image.alt=entry.name;image.src=entry.preview;
-        image.onerror=()=>{image.remove();preview.textContent='DaFont'};
-        preview.append(image)
-      }else preview.textContent='DaFont';
-      const meta=document.createElement('div');meta.className='omsDafontMeta';
-      const title=document.createElement('b');title.textContent=entry.name;
-      const detail=document.createElement('small');
-      detail.textContent=[entry.author,entry.license,`${entry.files} file`].filter(Boolean).join(' • ');
-      meta.append(title,detail);
-      const actions=document.createElement('div');actions.className='omsDafontActions';
-      const importButton=document.createElement('button');importButton.type='button';importButton.textContent='Impor';importButton.onclick=()=>importEntry(entry,importButton);
-      const page=document.createElement('a');page.href=entry.page;page.target='_blank';page.rel='noopener noreferrer';page.textContent='Lihat';
-      actions.append(importButton,page);
-      row.append(preview,meta,actions);
-      list.append(row)
-    }
+
+  frame.addEventListener('load',()=>{
+    const doc=frame.contentDocument;
+    if(!doc)return;
+    doc.addEventListener('click',event=>{
+      const link=event.target?.closest?.('a[href]');
+      if(!link)return;
+      const href=link.href;
+      if(!href)return;
+      event.preventDefault();
+      const slug=omsDafontDownloadSlug(href);
+      if(slug){importFont(href,slug);return}
+      if(!omsDafontUrlAllowed(href)){
+        if(/^https?:\/\//i.test(href))window.open(href,'_blank','noopener');
+        return
+      }
+      if(href.replace(/#.*$/,'')===current.replace(/#.*$/,''))return;
+      follow(href)
+    },true);
+    doc.addEventListener('submit',event=>{
+      const source=event.target;
+      if(!source||source.tagName!=='FORM')return;
+      event.preventDefault();
+      let action;
+      try{action=new URL(source.getAttribute('action')||source.action||'', 'https://www.dafont.com/')}catch(e){return}
+      if(!omsDafontUrlAllowed(action.href)){window.open(action.href,'_blank','noopener');return}
+      const params=new URLSearchParams();
+      try{for(const [key,val] of new FormData(source))params.append(key,String(val))}catch(e){}
+      action.search=params.toString();
+      follow(action.href)
+    },true)
+  });
+
+  back.onclick=()=>{const previous=stack.pop();back.disabled=!stack.length;if(previous)load(previous)};
+  reload.onclick=()=>refresh();
+  form.onsubmit=event=>{
+    event.preventDefault();
+    const url=omsDafontAddressUrl(address.value);
+    if(!url)return;
+    if(current&&url!==current)follow(url);else load(url)
+  };
+  refresh=()=>load(current||'https://www.dafont.com/');
+  load('https://www.dafont.com/')
+}
+function omsPinterestAddressQuery(value){
+  const text=String(value||'').trim();
+  if(!text)return'';
+  if(/pinterest\.com/i.test(text)){
+    let url;
+    try{url=new URL(/^https?:\/\//i.test(text)?text:'https://'+text.replace(/^\/+/,''))}catch(e){return''}
+    if(!/(^|\.)pinterest\.com$/i.test(url.hostname))return'';
+    return String(url.searchParams.get('q')||'').trim()
   }
-  async function search(){
+  return text
+}
+function omsOpenPinterestSearch({onPickFile}={}){
+  const refs=omsBrowserShell({title:'Jelajahi Pinterest',address:'pinterest.com',hint:'Cari di Pinterest…'});
+  const {overlay,address,back,reload,status,via,viewport,form}=refs;
+  let query='',bookmark='',pins=[],busy=false,view='home';
+  const backStack=[];
+  const say=text=>{status.textContent=text};
+  let refresh=()=>renderHome();
+
+  function setBack(fn){backStack.push(fn);back.disabled=false}
+  function resetBack(fn){backStack.length=0;setBack(fn)}
+  back.onclick=()=>{const fn=backStack.pop();back.disabled=!backStack.length;if(fn)fn()};
+
+  function renderHome(){
+    view='home';query='';pins=[];bookmark='';
+    address.value='pinterest.com';
+    viewport.innerHTML='<div class="omsPinTop"><b>Pinterest</b><span>pinterest.com</span></div><div class="omsPinHome"><b>Telusuri Pinterest</b><p>Ketik kata kunci di bilah alamat, lalu tekan Enter.</p><p>Klik gambar untuk melihatnya, lalu tekan Download untuk memasukkannya ke proyek.</p></div>';
+    say('Siap mencari.');
+    via.textContent='';
+    back.disabled=!backStack.length;
+    refresh=renderHome
+  }
+
+  function searchView(){
+    viewport.innerHTML='<div class="omsPinTop"><b>Pinterest</b><span data-pin-url></span></div><div class="omsPinGrid" data-pin-grid></div><button type="button" class="omsScrapeMore" data-pin-more hidden>Muat lagi</button>';
+    viewport.querySelector('[data-pin-url]').textContent='pinterest.com/search/pins/?q='+query;
+    viewport.querySelector('[data-pin-more]').onclick=()=>search({next:true});
+    return viewport.querySelector('[data-pin-grid]')
+  }
+
+  function tile(pin){
+    const button=document.createElement('button');
+    button.type='button';button.className='omsPinTile';button.title=pin.title||'Lihat gambar';
+    const image=document.createElement('img');
+    image.loading='lazy';image.decoding='async';image.alt=pin.title||'Hasil Pinterest';
+    image.src=pin.thumb;
+    image.onerror=()=>{const mirror='https://wsrv.nl/?url='+encodeURIComponent(pin.thumb);if(image.src!==mirror)image.src=mirror};
+    const label=document.createElement('span');label.textContent='Buka';
+    button.append(image,label);
+    button.onclick=()=>{setBack(renderSearch);renderPin(pin)};
+    return button
+  }
+
+  function appendPins(list,grid){
+    for(const pin of list)grid.append(tile(pin))
+  }
+
+  function renderSearch(){
+    view='search';
+    address.value='pinterest.com/search/pins/?q='+encodeURIComponent(query);
+    const grid=searchView();
+    appendPins(pins,grid);
+    if(!pins.length)grid.innerHTML='<div class="omsScrapeEmpty">Tidak ada gambar yang cocok.</div>';
+    viewport.querySelector('[data-pin-more]').hidden=!bookmark;
+    say(pins.length?`${pins.length} gambar`:'Tidak ada hasil.');
+    refresh=renderSearch;
+    back.disabled=!backStack.length
+  }
+
+  function renderPin(pin){
+    view='pin';
+    const pinLink=/^\d+$/.test(String(pin.id||''))?`<a href="https://www.pinterest.com/pin/${encodeURIComponent(pin.id)}/" target="_blank" rel="noopener noreferrer">Buka di Pinterest</a>`:'';
+    address.value=pinLink?'pinterest.com/pin/'+encodeURIComponent(pin.id):'pinterest.com/search/pins/?q='+encodeURIComponent(query);
+    viewport.innerHTML=`<div class="omsPinTop"><b>Pinterest</b><span>pinterest.com</span></div><div class="omsPinDetail"><figure><img src="${omsScrapeAttr(pin.full)}" alt="${omsScrapeAttr(pin.title||'Gambar Pinterest')}" referrerpolicy="no-referrer"></figure><div class="omsPinDetailBody"><h3>${omsScrapeAttr(pin.title||'Gambar Pinterest')}</h3><p>i.pinimg.com</p><div class="omsPinDetailActions"><button type="button" class="omsPinDownload" data-pin-download>Download</button>${pinLink}</div></div></div>`;
+    viewport.querySelector('[data-pin-download]').onclick=event=>downloadPin(pin,event.currentTarget);
+    say('Tekan Download untuk memasukkan gambar.');
+    refresh=()=>renderPin(pin);
+    back.disabled=!backStack.length
+  }
+
+  async function downloadPin(pin,button){
     if(busy)return;
-    const query=queryInput.value.trim();
-    if(!query)return;
-    busy=true;status.textContent='Mencari di DaFont…';list.textContent='';
+    busy=true;button.disabled=true;button.textContent='Mengunduh…';
+    say('Mengunduh gambar…');
     try{
-      const entries=await omsDafontSearch(query);
-      busy=false;
-      status.textContent=entries.length?`${entries.length} font • sumber ${omsScrapeState.working||'proxy'}`:`Tidak ada hasil untuk “${query}”.`;
-      appendEntries(entries)
+      const {buffer,type}=await omsScrapeImageBlob(pin.full);
+      if(!onPickFile)throw new Error('Tidak ada tujuan impor.');
+      onPickFile(new File([buffer],`pinterest-${pin.id||Date.now().toString(36)}.${omsImageExtension(type)}`,{type:type||'image/jpeg'}));
+      overlay.remove()
     }catch(err){
-      busy=false;
-      status.textContent=`${err?.message||'Pencarian gagal'} Atur proxy lewat ⚙ bila perlu.`
-    }
+      button.disabled=false;button.textContent='Download';
+      say(err?.message||'Gambar gagal diunduh.')
+    }finally{busy=false}
   }
-  form.addEventListener('submit',event=>{event.preventDefault();search()});
-  setTimeout(()=>queryInput.focus(),80)
+
+  async function search({next=false}={}){
+    if(busy)return;
+    if(!next){
+      const parsed=omsPinterestAddressQuery(address.value);
+      if(!parsed){say('Ketik kata kunci, atau tempel URL pencarian Pinterest.');return}
+      query=parsed;pins=[];bookmark=''
+    }else if(!bookmark){say('Tidak ada hasil tambahan.');return}
+    busy=true;
+    address.value='pinterest.com/search/pins/?q='+encodeURIComponent(query);
+    say(next?'Memuat gambar lain…':'Mencari di Pinterest…');
+    try{
+      const page=await omsPinterestSearch(query,{bookmark:next?bookmark:''});
+      pins.push(...page.pins);
+      bookmark=page.bookmark||'';
+      if(!next)renderSearch();
+      else{
+        const grid=viewport.querySelector('[data-pin-grid]');
+        if(grid)appendPins(page.pins,grid);
+        const more=viewport.querySelector('[data-pin-more]');
+        if(more)more.hidden=!bookmark;
+        say(`${pins.length} gambar`)
+      }
+      via.textContent=omsScrapeState.working?'via '+omsScrapeState.working:''
+    }catch(err){
+      say((err?.message||'Pencarian gagal')+' Buka ⚙ untuk mengatur proxy.');
+      via.textContent=''
+    }finally{busy=false}
+  }
+
+  form.onsubmit=event=>{
+    event.preventDefault();
+    if(busy)return;
+    resetBack(renderHome);
+    search()
+  };
+  reload.onclick=()=>refresh();
+  renderHome();
+  setTimeout(()=>{address.focus();address.select()},80)
 }
 window.omsScrape={pinterestSearch:omsPinterestSearch,parsePinterest:omsPinterestParse,dafontSearch:omsDafontSearch,parseDafont:omsDafontParse,unzip:omsUnzip,request:omsScrapeRequest,setProxy:omsSaveScrapeCustomProxy,openPinterest:omsOpenPinterestSearch,openDafont:omsOpenDafontSearch};
 
@@ -63445,32 +63627,47 @@ html.omsPanelOpen .timelineArea>#drawer.addDrawer .amDropBox button{min-height:3
 .omsMediaPicker [data-picker-options]{display:grid;gap:8px;grid-template-columns:1fr 1fr}.omsMediaPicker button{min-height:42px;border:1px solid #46566d;border-radius:8px;background:#253247;color:#eaf7ff;font:inherit;padding:8px}
 .omsMediaPicker button.omsPickerPinterest{grid-column:1/-1;border-color:#7d4a67;background:#2a1a26;color:#ffc9e2;font-weight:700}
 .omsScrapeStudio{z-index:100130}
-.omsScrapeStatus{font-size:9px;color:#93a1b6;line-height:1.55;min-height:14px;overflow-wrap:anywhere}
-.omsScrapeStatus a{color:#7ef0cc;text-decoration:underline}
-.omsScrapeProxyRow{display:grid;grid-template-columns:1fr auto;gap:8px}
+.omsBrowserBar{display:grid;grid-template-columns:34px minmax(0,1fr) 34px;gap:6px;align-items:center;padding:8px 10px;background:#0d131f;border-bottom:1px solid #253044}
+.omsBrowserBar button{height:34px;border:1px solid #2b364a;background:#18202f;color:#dfe8f5;border-radius:8px;font-size:16px;line-height:1}
+.omsBrowserBar button[disabled]{opacity:.4}
+.omsBrowserBar input{width:100%;height:34px;box-sizing:border-box;border:1px solid #2b364a;border-radius:8px;background:#0a0f18;color:#e8eefb;font:11px/1.2 ui-monospace,monospace;padding:0 10px}
+.omsBrowserBar input:focus{outline:2px solid #3f806e;outline-offset:-1px}
+.omsScrapeProxyRow{display:grid;grid-template-columns:1fr auto;gap:8px;padding:8px 10px;background:#0d131f;border-bottom:1px solid #253044}
 .omsScrapeProxyRow[hidden]{display:none}
 .omsScrapeProxyRow input{height:34px;border:1px solid #33405a;border-radius:8px;background:#101520;color:#e6edf7;padding:0 10px;font-size:10px;min-width:0;box-sizing:border-box}
 .omsScrapeProxyRow button{height:34px;border:1px solid #3f806e;background:#17352c;color:#7ef0cc;border-radius:8px;font-size:9px;font-weight:800;padding:0 12px}
+.omsBrowserViewport{flex:1;min-height:0;overflow:auto;background:#0f1522;position:relative}
+.omsBrowserViewport iframe{display:block;width:100%;height:100%;border:0;background:#fff}
+.omsBrowserStatus{display:flex;justify-content:space-between;gap:10px;padding:7px 12px calc(7px + env(safe-area-inset-bottom));border-top:1px solid #253044;background:#0d131f;color:#8d9bb3;font-size:9px;line-height:1.5}
+.omsBrowserStatus span{min-width:0;overflow-wrap:anywhere}
+.omsBrowserStatus span:last-child{flex:none;color:#5d6a80;font-family:ui-monospace,monospace}
+.omsBrowserStatus a{color:#7ef0cc}
+.omsPinTop{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#111722;border-bottom:1px solid #253044}
+.omsPinTop b{font-size:14px;color:#ff4d6d;letter-spacing:.2px}
+.omsPinTop span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:9px/1.2 ui-monospace,monospace;color:#72809a}
+.omsPinHome{padding:34px 22px;max-width:520px;color:#a5b2c6;font-size:11px;line-height:1.6}
+.omsPinHome b{display:block;margin-bottom:8px;color:#f2f6fd;font-size:15px}
+.omsPinHome p{margin:0 0 10px}
+.omsPinHome p:last-child{color:#74829a;font-size:10px}
 .omsPinGrid{columns:3;column-gap:6px;padding:10px 10px 2px}
 .omsPinTile{position:relative;display:block;width:100%;margin:0 0 6px;padding:0;border:1px solid #26324a;border-radius:10px;background:#141b28;overflow:hidden;break-inside:avoid;cursor:pointer;min-height:56px}
 .omsPinTile img{display:block;width:100%;height:auto}
 .omsPinTile span{position:absolute;inset:auto 0 0 0;padding:6px 8px;background:linear-gradient(transparent,#000b);color:#fff;font:700 9px/1.3 system-ui;opacity:0;transition:opacity .15s}
-.omsPinTile:hover span,.omsPinTile:focus-visible span,.omsPinTile.loading span{opacity:1}
-.omsPinTile.loading{outline:2px solid #3ee1b1;outline-offset:-2px}
+.omsPinTile:hover span,.omsPinTile:focus-visible span{opacity:1}
+.omsPinDetail{max-width:640px;margin:0 auto;padding:14px;display:grid;gap:14px}
+.omsPinDetail figure{margin:0;border-radius:14px;overflow:hidden;background:#0a0f18;border:1px solid #26324a}
+.omsPinDetail img{display:block;width:100%;height:auto}
+.omsPinDetailBody{display:grid;gap:8px}
+.omsPinDetailBody h3{margin:0;font-size:15px;line-height:1.45;color:#f2f6fd}
+.omsPinDetailBody p{margin:0;font-size:9px;color:#74829a;font-family:ui-monospace,monospace}
+.omsPinDetailActions{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin-top:4px}
+.omsPinDownload{height:44px;border:0;border-radius:10px;background:#e60023;color:#fff;font:800 12px/1 system-ui;padding:0 18px}
+.omsPinDownload[disabled]{opacity:.65}
+.omsPinDetailActions a{font-size:10px;color:#8fa7c4;text-decoration:none}
 .omsScrapeMore{display:block;width:calc(100% - 20px);margin:4px 10px 12px;height:40px;border:1px solid #33405a;border-radius:10px;background:#1b2332;color:#dbe6f5;font:700 11px/1 system-ui}
+.omsScrapeMore[hidden]{display:none}
 .omsScrapeEmpty{padding:34px 16px;text-align:center;color:#7e899e;font-size:11px}
-.omsDafontList{display:grid;gap:6px;padding:10px}
-.omsDafontRow{display:grid;grid-template-columns:minmax(86px,132px) minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px;border:1px solid #26324a;border-radius:11px;background:#171e2c}
-.omsDafontPreview{height:46px;display:grid;place-items:center;background:#101622;border-radius:7px;overflow:hidden;color:#5f6b80;font-size:9px}
-.omsDafontPreview img{max-width:100%;max-height:100%;object-fit:contain}
-.omsDafontMeta{display:grid;gap:3px;min-width:0}
-.omsDafontMeta b{font-size:12px;color:#f2f6fd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.omsDafontMeta small{font-size:9px;color:#8f9db3;line-height:1.45;overflow-wrap:anywhere}
-.omsDafontActions{display:grid;gap:5px;justify-items:stretch}
-.omsDafontActions button{height:30px;border:1px solid #3f806e;background:#17352c;color:#7ef0cc;border-radius:7px;font:800 9px/1 system-ui;padding:0 12px}
-.omsDafontActions button[disabled]{opacity:.6}
-.omsDafontActions a{font-size:9px;color:#8fa7c4;text-align:center;text-decoration:none}
-@media(max-width:440px){.omsPinGrid{columns:2}.omsDafontRow{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"meta actions" "preview preview"}.omsDafontPreview{grid-area:preview;height:52px}.omsDafontMeta{grid-area:meta}.omsDafontActions{grid-area:actions}}
+@media(max-width:440px){.omsPinGrid{columns:2}}
 .omsFreehandHUD{position:absolute;top:6px;left:6px;right:6px;z-index:200;display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:#141d2ee8;border:1px solid #43536b;border-radius:8px;padding:6px;color:#e5f4fa;font:11px system-ui}
 .omsFreehandHUD input[type=range]{width:80px}.omsFreehandHUD button{min-height:32px;background:#294a49;color:white;border:1px solid #4da795;border-radius:6px}.omsFreehandOverlay{position:absolute;inset:0;width:100%;height:100%;z-index:180;touch-action:none;cursor:crosshair}
 .omsPreviewHealth{position:absolute;z-index:300;top:8px;left:8px;max-width:calc(100% - 16px);padding:9px;background:#452b18f2;border:1px solid #bd8e4e;color:#fff3de;border-radius:8px;font:11px/1.4 system-ui;box-sizing:border-box;overflow-wrap:anywhere}.omsPreviewHealth button{margin-left:8px;min-height:28px}

@@ -1,11 +1,11 @@
 # Changelog
 
-## 2026-12-05 — Pinterest Image Search & DaFont Import
+## 2026-12-06 — Pinterest & DaFont In-App Browser
 
-- Add **Pinterest** to the media picker. *Pilih Media → ⌕ Cari gambar di Pinterest* searches pins through Pinterest's public search resource and inserts a chosen pin as an image layer, including *Muat lagi* paging. Downloads are mirrored through `wsrv.nl` so `i.pinimg.com` hotlink limits do not break the import.
-- Add **DaFont** to the Font Library toolbar. *⌕ DAFONT* searches dafont.com, shows each result's preview image, author and license, then imports the package into the local font list and applies the first variant to the selected text layer. ZIP packages are extracted in-page with `DecompressionStream('deflate-raw')`; when neither the archive nor the proxy can be read, the row falls back to a manual download link.
-- Both panels read through a CORS proxy chain. A custom proxy template containing `{url}` can be saved per device from the ⚙ button, so search keeps working when the public proxies are rate-limited.
-- Refresh the PWA shell cache (`open-motion-pwa-20261205-pinterest-dafont`).
+- **Pinterest** in *Pilih Media → ⌕ Cari gambar di Pinterest* now opens a browser-style window: address bar, back/reload, public search results and a pin view whose *Download* button inserts the image as a layer. Images are mirrored through `wsrv.nl` so `i.pinimg.com` hotlink limits do not break the import.
+- **DaFont** in the Font Library toolbar opens dafont.com inside the same browser shell. The proxied page renders with its scripts stripped and links intercepted, so its own *Download* button imports the package into Local Fonts and applies the first variant to the selected text layer. ZIPs are extracted in-page with `DecompressionStream('deflate-raw')`; a failed import leaves a manual download link in the status bar.
+- Both windows read through a CORS proxy chain. A custom proxy template containing `{url}` can be saved per device from the ⚙ button, so browsing keeps working when the public proxies are rate-limited.
+- Refresh the PWA shell cache (`open-motion-pwa-20261206-pinterest-dafont-browser`).
 
 ## 2026-12-05 — Timeline Top Ruler, Stacked Keyframes, LINK / QR Importer & Transform X/Y Focus Fix
 

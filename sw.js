@@ -1,7 +1,7 @@
-/* Open Motion Pinterest image search & DaFont import (2026-12-05) PWA service worker.
+/* Open Motion Pinterest & DaFont in-app browser (2026-12-06) PWA service worker.
    Network-first navigation keeps GitHub deployments fresh while retaining an
    offline shell. User-imported Blob/File media is never cached here. */
-const CACHE_NAME = 'open-motion-pwa-20261205-pinterest-dafont';
+const CACHE_NAME = 'open-motion-pwa-20261206-pinterest-dafont-browser';
 const SHELL = [
   './',
   './manifest.webmanifest',
